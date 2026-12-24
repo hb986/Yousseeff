@@ -176,7 +176,7 @@ private class HandPoseAnalyzer(
             mainExecutor.execute { if (!closed) onResult(data) }
         } catch (e: Exception) {
             mainExecutor.execute {
-                if (!closed) onResult(OverlayData(status = "تعذّر تشغيل التتبّع: \${e.message ?: "تحقق من الكاميرا"}"))
+                if (!closed) onResult(OverlayData(status = "تعذّر تشغيل التتبّع"))
             }
         } finally {
             upright?.recycle()
@@ -335,7 +335,7 @@ private fun CameraTracker(overlay: OverlayData, onData: (OverlayData) -> Unit, m
                             provider.unbindAll()
                             provider.bindToLifecycle(lifecycleOwner, CameraSelector.DEFAULT_FRONT_CAMERA, preview, analysis)
                         } catch (e: Exception) {
-                            onData(OverlayData(status = "تعذّر فتح الكاميرا: \${e.message ?: "خطأ غير معروف"}"))
+                            onData(OverlayData(status = "تعذّر فتح الكاميرا"))
                         }
                     }, ContextCompat.getMainExecutor(ctx))
                 }
