@@ -114,8 +114,9 @@ private fun imageProxyToBitmap(image: ImageProxy): android.graphics.Bitmap {
     for (row in 0 until height) {
         for (col in 0 until width) {
             val y = (nv21[yIndex].toInt() and 0xFF) - 16
-            val v = (nv21[uvIndex + (col and 1)].toInt() and 0xFF) - 128
-            val u = (nv21[uvIndex + (col and 1) + 1].toInt() and 0xFF) - 128
+            val chromaIndex = uvIndex + (col / 2) * 2
+            val v = (nv21[chromaIndex].toInt() and 0xFF) - 128
+            val u = (nv21[chromaIndex + 1].toInt() and 0xFF) - 128
             val yy = maxOf(0, y)
             val r = (1.164f * yy + 1.596f * v).toInt().coerceIn(0, 255)
             val g = (1.164f * yy - 0.813f * v - 0.391f * u).toInt().coerceIn(0, 255)
