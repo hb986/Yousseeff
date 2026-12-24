@@ -88,6 +88,8 @@ private class HandPoseAnalyzer(
     private var handTask: HandLandmarker? = null
     private var poseTask: PoseLandmarker? = null
     private var lastTimestampMs = 0L
+    private var frameCounter = 0
+    private var lastPose = emptyList<Point2>()
 
     private fun createHandTask(delegate: Delegate): HandLandmarker {
         val base = BaseOptions.builder()
@@ -146,13 +148,18 @@ private class HandPoseAnalyzer(
             val timestamp = (image.imageInfo.timestamp / 1_000_000L).coerceAtLeast(lastTimestampMs + 1L)
             lastTimestampMs = timestamp
 
+            // Keep hand tracking on every frame; refresh body landmarks every 3 frames.
             val handResult = handTask!!.detectForVideo(mpImage, processing, timestamp)
-            val poseResult = poseTask!!.detectForVideo(mpImage, processing, timestamp)
+            frameCounter++
+            if (frameCounter % 3 == 0 || lastPose.isEmpty()) {
+                val poseResult = poseTask!!.detectForVideo(mpImage, processing, timestamp)
+                lastPose = poseResult.landmarks().firstOrNull()
+                    ?.map { Point2(it.x(), it.y()) } ?: emptyList()
+            }
             val hands = handResult.landmarks().map { hand ->
                 hand.map { Point2(it.x(), it.y()) }
             }
-            val pose = poseResult.landmarks().firstOrNull()
-                ?.map { Point2(it.x(), it.y()) } ?: emptyList()
+            val pose = lastPose
             val shouldersFound = pose.size > 12
             val status = when {
                 hands.isNotEmpty() && shouldersFound -> "تم اكتشاف اليدين والكتفين"
@@ -186,7 +193,7 @@ private val handEdges = listOf(
     5 to 9, 9 to 10, 10 to 11, 11 to 12,
     9 to 13, 13 to 14, 14 to 15, 15 to 16,
     13 to 17, 17 to 18, 18 to 19, 19 to 20,
-    0 to 17, 5 to 9
+    0 to 17
 )
 private val poseEdges = listOf(11 to 12, 11 to 13, 13 to 15, 12 to 14, 14 to 16)
 
@@ -318,7 +325,6 @@ private fun CameraTracker(overlay: OverlayData, onData: (OverlayData) -> Unit, m
                             val preview = Preview.Builder().build().also { it.setSurfaceProvider(surfaceProvider) }
                             val analysis = ImageAnalysis.Builder()
                                 .setTargetResolution(android.util.Size(320, 240))
-                                .setTargetFrameRate(android.util.Range(60, 60))
                                 .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
                                 .setOutputImageFormat(ImageAnalysis.OUTPUT_IMAGE_FORMAT_YUV_420_888)
                                 .build()
