@@ -1,15 +1,15 @@
-# Study AI
-Android starter project for Study AI.
+# إشارة — Eshara AI
 
-## Package
-`com.studyai.app`
+Android starter app for an Arabic-first Egyptian Sign Language communication project.
 
-## Build
-GitHub Actions runs on every push to `main` and can also be started manually from Actions.
-The APK artifact is named `Study-AI-debug-apk`.
+Included:
+- Arabic black-and-white Jetpack Compose interface.
+- Front camera preview using CameraX.
+- Arabic text entry and Android TextToSpeech playback.
+- GitHub Actions workflow to build a debug APK.
 
-## Current scope
-This is an initial buildable Android/Compose scaffold. Gemini, Firebase authentication/database, document processing, analytics, and app-blocking are not yet connected. Do not treat these features as implemented until credentials, backend/configuration, permissions, and tests are added.
+Important limitation:
+This starter does not yet recognize Egyptian Sign Language. Real recognition requires a legally usable, representative, annotated dataset, a trained model, secure inference integration, and validation with Deaf signers and language specialists. A camera preview alone is not translation.
 
-## Gemini setup
-Use Firebase AI Logic with the official Gemini Developer API integration. Add the Android app in Firebase using package name `com.studyai.app`, download `google-services.json`, configure the required Gradle plugins/dependencies, and enable App Check. Never commit private API keys or secrets.
+Build:
+GitHub Actions runs gradle assembleDebug and uploads app-debug.apk as the Eshara-AI-debug-apk artifact.
