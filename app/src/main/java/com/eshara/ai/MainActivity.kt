@@ -45,6 +45,7 @@ import androidx.core.content.ContextCompat
 import com.google.mediapipe.framework.image.MediaImageBuilder
 import com.google.mediapipe.tasks.vision.core.ImageProcessingOptions
 import com.google.mediapipe.tasks.core.BaseOptions
+import com.google.mediapipe.tasks.core.Delegate
 import com.google.mediapipe.tasks.vision.core.RunningMode
 import com.google.mediapipe.tasks.vision.handlandmarker.HandLandmarker
 import com.google.mediapipe.tasks.vision.poselandmarker.PoseLandmarker
@@ -86,11 +87,9 @@ private class HandPoseAnalyzer(
     @Volatile private var closed = false
     private var handTask: HandLandmarker? = null
     private var poseTask: PoseLandmarker? = null
-    private var frameCounter = 0
-    private var cachedPose: List<Point2> = emptyList()
     private var lastTimestampMs = 0L
 
-    private fun createHandTask(delegate: BaseOptions.Delegate): HandLandmarker {
+    private fun createHandTask(delegate: Delegate): HandLandmarker {
         val base = BaseOptions.builder()
             .setModelAssetPath("hand_landmarker.task")
             .setDelegate(delegate)
@@ -109,21 +108,28 @@ private class HandPoseAnalyzer(
     private fun ensureTasks() {
         if (handTask == null) {
             handTask = try {
-                createHandTask(BaseOptions.Delegate.GPU)
+                createHandTask(Delegate.GPU)
             } catch (_: Exception) {
-                createHandTask(BaseOptions.Delegate.CPU)
+                createHandTask(Delegate.CPU)
             }
         }
         if (poseTask == null) {
-            val options = PoseLandmarker.PoseLandmarkerOptions.builder()
-                .setBaseOptions(BaseOptions.builder()
-                    .setModelAssetPath("pose_landmarker_lite.task")
-                    .setDelegate(BaseOptions.Delegate.CPU)
-                    .build())
-                .setRunningMode(RunningMode.VIDEO)
-                .setNumPoses(1)
-                .build()
-            poseTask = PoseLandmarker.createFromOptions(appContext, options)
+            fun createPoseTask(delegate: Delegate): PoseLandmarker {
+                val options = PoseLandmarker.PoseLandmarkerOptions.builder()
+                    .setBaseOptions(BaseOptions.builder()
+                        .setModelAssetPath("pose_landmarker_lite.task")
+                        .setDelegate(delegate)
+                        .build())
+                    .setRunningMode(RunningMode.VIDEO)
+                    .setNumPoses(1)
+                    .build()
+                return PoseLandmarker.createFromOptions(appContext, options)
+            }
+            poseTask = try {
+                createPoseTask(Delegate.GPU)
+            } catch (_: Exception) {
+                createPoseTask(Delegate.CPU)
+            }
         }
     }
 
@@ -141,16 +147,12 @@ private class HandPoseAnalyzer(
             lastTimestampMs = timestamp
 
             val handResult = handTask!!.detectForVideo(mpImage, processing, timestamp)
-            frameCounter++
-            if (frameCounter % 8 == 0 || cachedPose.isEmpty()) {
-                val poseResult = poseTask!!.detectForVideo(mpImage, processing, timestamp)
-                cachedPose = poseResult.landmarks().firstOrNull()
-                    ?.map { Point2(it.x(), it.y()) } ?: emptyList()
-            }
+            val poseResult = poseTask!!.detectForVideo(mpImage, processing, timestamp)
             val hands = handResult.landmarks().map { hand ->
                 hand.map { Point2(it.x(), it.y()) }
             }
-            val pose = cachedPose
+            val pose = poseResult.landmarks().firstOrNull()
+                ?.map { Point2(it.x(), it.y()) } ?: emptyList()
             val shouldersFound = pose.size > 12
             val status = when {
                 hands.isNotEmpty() && shouldersFound -> "تم اكتشاف اليدين والكتفين"
@@ -316,6 +318,7 @@ private fun CameraTracker(overlay: OverlayData, onData: (OverlayData) -> Unit, m
                             val preview = Preview.Builder().build().also { it.setSurfaceProvider(surfaceProvider) }
                             val analysis = ImageAnalysis.Builder()
                                 .setTargetResolution(android.util.Size(320, 240))
+                                .setTargetFrameRate(android.util.Range(60, 60))
                                 .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
                                 .setOutputImageFormat(ImageAnalysis.OUTPUT_IMAGE_FORMAT_YUV_420_888)
                                 .build()
