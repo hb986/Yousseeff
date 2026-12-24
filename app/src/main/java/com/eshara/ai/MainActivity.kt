@@ -4,11 +4,6 @@ import android.Manifest
 import android.content.Context
 import android.content.pm.PackageManager
 import android.graphics.Matrix
-import android.graphics.BitmapFactory
-import android.graphics.ImageFormat
-import android.graphics.Rect
-import android.graphics.YuvImage
-import java.io.ByteArrayOutputStream
 import android.os.Bundle
 import android.speech.tts.TextToSpeech
 import android.view.ViewGroup
@@ -112,12 +107,26 @@ private fun imageProxyToBitmap(image: ImageProxy): android.graphics.Bitmap {
         }
     }
 
-    val jpeg = ByteArrayOutputStream()
-    YuvImage(nv21, ImageFormat.NV21, width, height, null)
-        .compressToJpeg(Rect(0, 0, width, height), 88, jpeg)
-    val bytes = jpeg.toByteArray()
-    return BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
-        ?: throw IllegalStateException("تعذّر تحويل صورة الكاميرا")
+    val output = android.graphics.Bitmap.createBitmap(width, height, android.graphics.Bitmap.Config.ARGB_8888)
+    val pixels = IntArray(width * height)
+    var yIndex = 0
+    var uvIndex = ySize
+    for (row in 0 until height) {
+        for (col in 0 until width) {
+            val y = (nv21[yIndex].toInt() and 0xFF) - 16
+            val v = (nv21[uvIndex + (col and 1)].toInt() and 0xFF) - 128
+            val u = (nv21[uvIndex + (col and 1) + 1].toInt() and 0xFF) - 128
+            val yy = maxOf(0, y)
+            val r = (1.164f * yy + 1.596f * v).toInt().coerceIn(0, 255)
+            val g = (1.164f * yy - 0.813f * v - 0.391f * u).toInt().coerceIn(0, 255)
+            val b = (1.164f * yy + 2.018f * u).toInt().coerceIn(0, 255)
+            pixels[row * width + col] = (0xFF shl 24) or (r shl 16) or (g shl 8) or b
+            yIndex++
+        }
+        if (row % 2 == 1) uvIndex += width
+    }
+    output.setPixels(pixels, 0, width, 0, 0, width, height)
+    return output
 }
 
 private class HandPoseAnalyzer(
@@ -129,6 +138,8 @@ private class HandPoseAnalyzer(
     @Volatile private var closed = false
     private var handTask: HandLandmarker? = null
     private var poseTask: PoseLandmarker? = null
+    private var frameCounter = 0
+    private var cachedPose: List<Point2> = emptyList()
 
     private fun ensureTasks() {
         if (handTask == null) {
@@ -160,11 +171,15 @@ private class HandPoseAnalyzer(
             if (upright !== raw) raw.recycle()
             val mpImage = BitmapImageBuilder(upright).build()
             val handResult = handTask!!.detect(mpImage)
-            val poseResult = poseTask!!.detect(mpImage)
+            frameCounter++
+            if (frameCounter % 3 == 0 || cachedPose.isEmpty()) {
+                val poseResult = poseTask!!.detect(mpImage)
+                cachedPose = poseResult.landmarks().firstOrNull()?.map { Point2(it.x(), it.y()) } ?: emptyList()
+            }
             val hands = handResult.landmarks().map { hand ->
                 hand.map { Point2(it.x(), it.y()) }
             }
-            val pose = poseResult.landmarks().firstOrNull()?.map { Point2(it.x(), it.y()) } ?: emptyList()
+            val pose = cachedPose
             val shouldersFound = pose.size > 12
             val status = when {
                 hands.isNotEmpty() && shouldersFound -> "تم اكتشاف اليدين والكتفين"
@@ -328,6 +343,7 @@ private fun CameraTracker(overlay: OverlayData, onData: (OverlayData) -> Unit, m
                             val provider = providerFuture.get()
                             val preview = Preview.Builder().build().also { it.setSurfaceProvider(surfaceProvider) }
                             val analysis = ImageAnalysis.Builder()
+                                .setTargetResolution(android.util.Size(480, 360))
                                 .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
                                 .setOutputImageFormat(ImageAnalysis.OUTPUT_IMAGE_FORMAT_YUV_420_888)
                                 .build()
