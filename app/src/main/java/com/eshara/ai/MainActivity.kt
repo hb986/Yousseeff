@@ -42,7 +42,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.ContextCompat
-import com.google.mediapipe.framework.image.BitmapImageBuilder
+import com.google.mediapipe.framework.image.MediaImageBuilder
+import com.google.mediapipe.tasks.vision.core.ImageProcessingOptions
 import com.google.mediapipe.tasks.core.BaseOptions
 import com.google.mediapipe.tasks.vision.core.RunningMode
 import com.google.mediapipe.tasks.vision.handlandmarker.HandLandmarker
@@ -76,60 +77,6 @@ private data class OverlayData(
 )
 
 
-private fun imageProxyToBitmap(image: ImageProxy): android.graphics.Bitmap {
-    val width = image.width
-    val height = image.height
-    val ySize = width * height
-    val nv21 = ByteArray(ySize + width * height / 2)
-    val yPlane = image.planes[0]
-    val uPlane = image.planes[1]
-    val vPlane = image.planes[2]
-    val yBuffer = yPlane.buffer
-    val uBuffer = uPlane.buffer
-    val vBuffer = vPlane.buffer
-
-    var outputIndex = 0
-    for (row in 0 until height) {
-        val rowStart = row * yPlane.rowStride
-        for (col in 0 until width) {
-            nv21[outputIndex++] = yBuffer.get(rowStart + col * yPlane.pixelStride)
-        }
-    }
-
-    val chromaHeight = height / 2
-    val chromaWidth = width / 2
-    for (row in 0 until chromaHeight) {
-        for (col in 0 until chromaWidth) {
-            val uIndex = row * uPlane.rowStride + col * uPlane.pixelStride
-            val vIndex = row * vPlane.rowStride + col * vPlane.pixelStride
-            nv21[outputIndex++] = vBuffer.get(vIndex)
-            nv21[outputIndex++] = uBuffer.get(uIndex)
-        }
-    }
-
-    val output = android.graphics.Bitmap.createBitmap(width, height, android.graphics.Bitmap.Config.ARGB_8888)
-    val pixels = IntArray(width * height)
-    var yIndex = 0
-    var uvIndex = ySize
-    for (row in 0 until height) {
-        for (col in 0 until width) {
-            val y = (nv21[yIndex].toInt() and 0xFF) - 16
-            val chromaIndex = uvIndex + (col / 2) * 2
-            val v = (nv21[chromaIndex].toInt() and 0xFF) - 128
-            val u = (nv21[chromaIndex + 1].toInt() and 0xFF) - 128
-            val yy = maxOf(0, y)
-            val r = (1.164f * yy + 1.596f * v).toInt().coerceIn(0, 255)
-            val g = (1.164f * yy - 0.813f * v - 0.391f * u).toInt().coerceIn(0, 255)
-            val b = (1.164f * yy + 2.018f * u).toInt().coerceIn(0, 255)
-            pixels[row * width + col] = (0xFF shl 24) or (r shl 16) or (g shl 8) or b
-            yIndex++
-        }
-        if (row % 2 == 1) uvIndex += width
-    }
-    output.setPixels(pixels, 0, width, 0, 0, width, height)
-    return output
-}
-
 private class HandPoseAnalyzer(
     context: Context,
     private val onResult: (OverlayData) -> Unit
@@ -141,20 +88,39 @@ private class HandPoseAnalyzer(
     private var poseTask: PoseLandmarker? = null
     private var frameCounter = 0
     private var cachedPose: List<Point2> = emptyList()
+    private var lastTimestampMs = 0L
+
+    private fun createHandTask(delegate: BaseOptions.Delegate): HandLandmarker {
+        val base = BaseOptions.builder()
+            .setModelAssetPath("hand_landmarker.task")
+            .setDelegate(delegate)
+            .build()
+        val options = HandLandmarker.HandLandmarkerOptions.builder()
+            .setBaseOptions(base)
+            .setRunningMode(RunningMode.VIDEO)
+            .setNumHands(2)
+            .setMinHandDetectionConfidence(0.45f)
+            .setMinHandPresenceConfidence(0.45f)
+            .setMinTrackingConfidence(0.45f)
+            .build()
+        return HandLandmarker.createFromOptions(appContext, options)
+    }
 
     private fun ensureTasks() {
         if (handTask == null) {
-            val options = HandLandmarker.HandLandmarkerOptions.builder()
-                .setBaseOptions(BaseOptions.builder().setModelAssetPath("hand_landmarker.task").build())
-                .setRunningMode(RunningMode.IMAGE)
-                .setNumHands(2)
-                .build()
-            handTask = HandLandmarker.createFromOptions(appContext, options)
+            handTask = try {
+                createHandTask(BaseOptions.Delegate.GPU)
+            } catch (_: Exception) {
+                createHandTask(BaseOptions.Delegate.CPU)
+            }
         }
         if (poseTask == null) {
             val options = PoseLandmarker.PoseLandmarkerOptions.builder()
-                .setBaseOptions(BaseOptions.builder().setModelAssetPath("pose_landmarker_lite.task").build())
-                .setRunningMode(RunningMode.IMAGE)
+                .setBaseOptions(BaseOptions.builder()
+                    .setModelAssetPath("pose_landmarker_lite.task")
+                    .setDelegate(BaseOptions.Delegate.CPU)
+                    .build())
+                .setRunningMode(RunningMode.VIDEO)
                 .setNumPoses(1)
                 .build()
             poseTask = PoseLandmarker.createFromOptions(appContext, options)
@@ -163,19 +129,23 @@ private class HandPoseAnalyzer(
 
     override fun analyze(image: ImageProxy) {
         if (closed) { image.close(); return }
-        var upright: android.graphics.Bitmap? = null
         try {
             ensureTasks()
-            val raw = imageProxyToBitmap(image)
-            val matrix = Matrix().apply { postRotate(image.imageInfo.rotationDegrees.toFloat()) }
-            upright = android.graphics.Bitmap.createBitmap(raw, 0, 0, raw.width, raw.height, matrix, true)
-            if (upright !== raw) raw.recycle()
-            val mpImage = BitmapImageBuilder(upright).build()
-            val handResult = handTask!!.detect(mpImage)
+            val mediaImage = image.image ?: run { image.close(); return }
+            val rotation = image.imageInfo.rotationDegrees
+            val processing = ImageProcessingOptions.builder()
+                .setRotationDegrees(rotation)
+                .build()
+            val mpImage = MediaImageBuilder(mediaImage).build()
+            val timestamp = (image.imageInfo.timestamp / 1_000_000L).coerceAtLeast(lastTimestampMs + 1L)
+            lastTimestampMs = timestamp
+
+            val handResult = handTask!!.detectForVideo(mpImage, processing, timestamp)
             frameCounter++
-            if (frameCounter % 3 == 0 || cachedPose.isEmpty()) {
-                val poseResult = poseTask!!.detect(mpImage)
-                cachedPose = poseResult.landmarks().firstOrNull()?.map { Point2(it.x(), it.y()) } ?: emptyList()
+            if (frameCounter % 8 == 0 || cachedPose.isEmpty()) {
+                val poseResult = poseTask!!.detectForVideo(mpImage, processing, timestamp)
+                cachedPose = poseResult.landmarks().firstOrNull()
+                    ?.map { Point2(it.x(), it.y()) } ?: emptyList()
             }
             val hands = handResult.landmarks().map { hand ->
                 hand.map { Point2(it.x(), it.y()) }
@@ -188,14 +158,15 @@ private class HandPoseAnalyzer(
                 shouldersFound -> "تم اكتشاف الكتفين — أظهر يديك"
                 else -> "قرّب يديك وأظهر الجزء العلوي من جسمك"
             }
-            val data = OverlayData(hands, pose, upright.width, upright.height, status)
+            val rotatedWidth = if (rotation == 90 || rotation == 270) image.height else image.width
+            val rotatedHeight = if (rotation == 90 || rotation == 270) image.width else image.height
+            val data = OverlayData(hands, pose, rotatedWidth, rotatedHeight, status)
             mainExecutor.execute { if (!closed) onResult(data) }
-        } catch (e: Exception) {
+        } catch (_: Exception) {
             mainExecutor.execute {
                 if (!closed) onResult(OverlayData(status = "تعذّر تشغيل التتبّع"))
             }
         } finally {
-            upright?.recycle()
             image.close()
         }
     }
@@ -344,7 +315,7 @@ private fun CameraTracker(overlay: OverlayData, onData: (OverlayData) -> Unit, m
                             val provider = providerFuture.get()
                             val preview = Preview.Builder().build().also { it.setSurfaceProvider(surfaceProvider) }
                             val analysis = ImageAnalysis.Builder()
-                                .setTargetResolution(android.util.Size(480, 360))
+                                .setTargetResolution(android.util.Size(320, 240))
                                 .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
                                 .setOutputImageFormat(ImageAnalysis.OUTPUT_IMAGE_FORMAT_YUV_420_888)
                                 .build()
