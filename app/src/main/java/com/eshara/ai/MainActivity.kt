@@ -4,6 +4,11 @@ import android.Manifest
 import android.content.Context
 import android.content.pm.PackageManager
 import android.graphics.Matrix
+import android.graphics.BitmapFactory
+import android.graphics.ImageFormat
+import android.graphics.Rect
+import android.graphics.YuvImage
+import java.io.ByteArrayOutputStream
 import android.os.Bundle
 import android.speech.tts.TextToSpeech
 import android.view.ViewGroup
@@ -15,7 +20,6 @@ import androidx.camera.core.CameraSelector
 import androidx.camera.core.ImageAnalysis
 import androidx.camera.core.ImageProxy
 import androidx.camera.core.Preview
-import androidx.camera.core.toBitmap
 import androidx.camera.lifecycle.ProcessCameraProvider
 import androidx.camera.view.PreviewView
 import androidx.compose.foundation.Canvas
@@ -76,6 +80,46 @@ private data class OverlayData(
     val status: String = "وجّه يديك وكتفيك نحو الكاميرا"
 )
 
+
+private fun imageProxyToBitmap(image: ImageProxy): android.graphics.Bitmap {
+    val width = image.width
+    val height = image.height
+    val ySize = width * height
+    val nv21 = ByteArray(ySize + width * height / 2)
+    val yPlane = image.planes[0]
+    val uPlane = image.planes[1]
+    val vPlane = image.planes[2]
+    val yBuffer = yPlane.buffer
+    val uBuffer = uPlane.buffer
+    val vBuffer = vPlane.buffer
+
+    var outputIndex = 0
+    for (row in 0 until height) {
+        val rowStart = row * yPlane.rowStride
+        for (col in 0 until width) {
+            nv21[outputIndex++] = yBuffer.get(rowStart + col * yPlane.pixelStride)
+        }
+    }
+
+    val chromaHeight = height / 2
+    val chromaWidth = width / 2
+    for (row in 0 until chromaHeight) {
+        for (col in 0 until chromaWidth) {
+            val uIndex = row * uPlane.rowStride + col * uPlane.pixelStride
+            val vIndex = row * vPlane.rowStride + col * vPlane.pixelStride
+            nv21[outputIndex++] = vBuffer.get(vIndex)
+            nv21[outputIndex++] = uBuffer.get(uIndex)
+        }
+    }
+
+    val jpeg = ByteArrayOutputStream()
+    YuvImage(nv21, ImageFormat.NV21, width, height, null)
+        .compressToJpeg(Rect(0, 0, width, height), 88, jpeg)
+    val bytes = jpeg.toByteArray()
+    return BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+        ?: throw IllegalStateException("تعذّر تحويل صورة الكاميرا")
+}
+
 private class HandPoseAnalyzer(
     context: Context,
     private val onResult: (OverlayData) -> Unit
@@ -110,7 +154,7 @@ private class HandPoseAnalyzer(
         var upright: android.graphics.Bitmap? = null
         try {
             ensureTasks()
-            val raw = image.toBitmap()
+            val raw = imageProxyToBitmap(image)
             val matrix = Matrix().apply { postRotate(image.imageInfo.rotationDegrees.toFloat()) }
             upright = android.graphics.Bitmap.createBitmap(raw, 0, 0, raw.width, raw.height, matrix, true)
             if (upright !== raw) raw.recycle()
