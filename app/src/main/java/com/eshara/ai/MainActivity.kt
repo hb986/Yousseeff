@@ -88,8 +88,6 @@ private class HandPoseAnalyzer(
     private var handTask: HandLandmarker? = null
     private var poseTask: PoseLandmarker? = null
     private var lastTimestampMs = 0L
-    private var frameCounter = 0
-    private var lastPose = emptyList<Point2>()
 
     private fun createHandTask(delegate: Delegate): HandLandmarker {
         val base = BaseOptions.builder()
@@ -148,18 +146,14 @@ private class HandPoseAnalyzer(
             val timestamp = (image.imageInfo.timestamp / 1_000_000L).coerceAtLeast(lastTimestampMs + 1L)
             lastTimestampMs = timestamp
 
-            // Keep hand tracking on every frame; refresh body landmarks every 3 frames.
+            // Run both hand and body landmark detection on every camera frame.
             val handResult = handTask!!.detectForVideo(mpImage, processing, timestamp)
-            frameCounter++
-            if (frameCounter % 3 == 0 || lastPose.isEmpty()) {
-                val poseResult = poseTask!!.detectForVideo(mpImage, processing, timestamp)
-                lastPose = poseResult.landmarks().firstOrNull()
-                    ?.map { Point2(it.x(), it.y()) } ?: emptyList()
-            }
+            val poseResult = poseTask!!.detectForVideo(mpImage, processing, timestamp)
+            val pose = poseResult.landmarks().firstOrNull()
+                ?.map { Point2(it.x(), it.y()) } ?: emptyList()
             val hands = handResult.landmarks().map { hand ->
                 hand.map { Point2(it.x(), it.y()) }
             }
-            val pose = lastPose
             val shouldersFound = pose.size > 12
             val status = when {
                 hands.isNotEmpty() && shouldersFound -> "تم اكتشاف اليدين والكتفين"
